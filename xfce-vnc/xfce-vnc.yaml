@@ -1,0 +1,41 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: XFCE + VNC
+description: XFCE desktop available over VNC on port 5901 (no password)
+
+args:
+  base:
+    default: docker.io/sbx/claude:latest
+    description: Image of the workload this mixin is layered onto
+    buildArg: BASE_IMAGE
+
+provides: ["xfce-vnc@1.1.1"]
+
+capabilities:
+  # Starts VNC on every sandbox start, in the background alongside the agent.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: [/usr/local/lib/xfce-vnc/start-vnc.sh]
+          background: true
+          description: Start Xvnc + XFCE on :1
+
+  # Publishes 5901 to the host (sbx picks the host port itself).
+  # Xvnc listens on 0.0.0.0 and ::, hence dual.
+  - type: com.docker.sandbox/port@1
+    description: VNC desktop
+    config: {name: vnc, container: 5901, family: dual}
+
+  # Keep the sandbox (and the desktop) running after the terminal disconnects.
+  - type: com.docker.sandbox/long-running@1
+    optional: true
+
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config:
+      content: |
+        # Desktop (XFCE over VNC)
+        An XFCE desktop runs on X display `:1` (TigerVNC Xvnc, port 5901, no password).
+        Use `DISPLAY=:1` to launch GUI apps. Restart it with
+        `/usr/local/lib/xfce-vnc/start-vnc.sh` (log: ~/.cache/xfce-vnc.log).
