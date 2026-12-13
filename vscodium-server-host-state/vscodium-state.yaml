@@ -1,0 +1,56 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: VSCodium server state on host
+
+capabilities:
+  # Host directory managed by sbx; shared by all sandboxes using this kit,
+  # survives `sbx rm`.
+  #
+  # Layout:
+  #   shared/bin/<commit>/       server builds, shared by all sandboxes
+  #   shared/extensions/         installed extensions, shared by all sandboxes
+  #   sandboxes/<name>/          = ~/.vscodium-server (data/, pid, token, log)
+  #     bin        -> shared/bin
+  #     extensions -> shared/extensions
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: /home/agent/vscodium-state
+      mode: "0700"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - description: Link ~/.vscodium-server to host-backed state (shared bin/extensions)
+          user: "1000"
+          env: [SANDBOX_NAME]
+          command: |
+            set -eu
+
+            case "${SANDBOX_NAME:-}" in
+              ""|.|..|*/*) echo "vscodium-state: invalid SANDBOX_NAME '${SANDBOX_NAME:-}'" >&2; exit 1 ;;
+            esac
+
+            root="/home/agent/vscodium-state"
+            shared="$root/shared"
+            own="$root/sandboxes/$SANDBOX_NAME"
+            mkdir -p "$shared/bin" "$shared/extensions" "$own"
+
+            link() {
+              if [ -L "$1" ]; then
+                [ "$(readlink "$1")" = "$2" ] && return 0
+                echo "vscodium-state: $1 points to $(readlink "$1"), expected $2" >&2
+                exit 1
+              fi
+              if [ -e "$1" ]; then
+                rmdir "$1" 2>/dev/null || {
+                  echo "vscodium-state: $1 is not empty; move its contents to $2 first" >&2
+                  exit 1
+                }
+              fi
+              ln -s "$2" "$1"
+            }
+
+            link "$own/bin" "$shared/bin"
+            link "$own/extensions" "$shared/extensions"
+            link /home/agent/.vscodium-server "$own"
