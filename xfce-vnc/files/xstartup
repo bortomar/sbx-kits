@@ -1,0 +1,19 @@
+#!/bin/sh
+. /usr/local/lib/xfce-vnc/session-env.sh
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
+# Output name of Xvnc with RANDR is "VNC-0".
+
+# Extra modes with phone aspect (~1.97) -> selectable in Settings > Display.
+# Added before xfce starts so xfsettingsd can restore a saved mode.
+GEOMETRY="${VNC_GEOMETRY:-1592x808}"
+for m in ${VNC_EXTRA_MODES:-2120x1080 1768x900 1592x808 1512x768 1416x720 1336x680} $GEOMETRY; do
+  w=${m%x*}; h=${m#*x}
+  timings=$(cvt "$w" "$h" | sed -n 's/^Modeline "[^"]*" *//p')
+  xrandr --newmode "$m" $timings 2>/dev/null
+  xrandr --addmode VNC-0 "$m" 2>/dev/null
+done
+
+# Without vncconfig, TigerVNC does not sync the clipboard between X and the viewer.
+vncconfig -nowin >/dev/null 2>&1 &
+
+exec dbus-launch --exit-with-session startxfce4
