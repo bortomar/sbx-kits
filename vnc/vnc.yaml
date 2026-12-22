@@ -1,0 +1,50 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: VNC desktop for VS Code
+args:
+  vnc_password:
+    required: true
+    pattern: '^[A-Za-z0-9]{6,8}$'   # VncAuth uses max 8 chars
+  geometry:
+    default: "1920x1080"
+    pattern: '^[0-9]+x[0-9]+$'
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # copy the Ubuntu archive entries from vscode.yaml here
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [sh, -c, "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y tigervnc-standalone-server tigervnc-tools openbox"]
+          user: "0"
+      files:
+        - path: /home/agent/.local/bin/start-vnc.sh
+          mode: "0755"
+          content: |
+            #!/bin/sh
+            mkdir -p /home/agent/.vnc
+            echo '${{ kit.args.vnc_password }}' | vncpasswd -f > /home/agent/.vnc/passwd
+            chmod 600 /home/agent/.vnc/passwd
+            # stale X locks after an unclean stop would block Xvnc
+            if ! pgrep -x Xvnc >/dev/null; then
+              rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+            fi
+            Xvnc :1 -geometry ${{ kit.args.geometry }} -depth 24 -rfbport 5901 \
+                 -SecurityTypes VncAuth -rfbauth /home/agent/.vnc/passwd -localhost=0 &
+            sleep 1
+            # share settings with the --display instance (vscode kit uses ~/.vscode-user)
+            mkdir -p /home/agent/.vscode-user/User /home/agent/.config/Code/User
+            for f in settings.json keybindings.json; do
+              [ -e "/home/agent/.vscode-user/User/$f" ] || echo '{}' > "/home/agent/.vscode-user/User/$f"
+              ln -sf "/home/agent/.vscode-user/User/$f" "/home/agent/.config/Code/User/$f"
+            done
+            export DISPLAY=:1
+            openbox &
+            exec dbus-run-session /usr/bin/code --no-sandbox --disable-gpu --wait "$WORKSPACE_DIR"
+      startup:
+        - command: [sh, -c, "nohup /home/agent/.local/bin/start-vnc.sh > /tmp/vnc.log 2>&1 &"]
+          env: [WORKSPACE_DIR]
+          background: true
