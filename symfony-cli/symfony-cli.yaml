@@ -1,0 +1,64 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: Symfony CLI
+description: "Symfony CLI z GitHub Releases a port 8000 pro lokální web server. Vyžaduje kit s PHP."
+
+# version je číslo samotného kitu (spec ho u neverzovaného provides vyžaduje), ne verze Symfony CLI.
+version: "0.1.0"
+provides: ["symfony-cli"]
+requires: ["php"]
+
+args:
+  version:
+    default: "5.23.0"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Verze Symfony CLI
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # GitHub Releases včetně přesměrování na úložiště souborů
+          - github.com
+          - release-assets.githubusercontent.com
+          - objects.githubusercontent.com
+      runtime:
+        allow:
+          # Symfony AssetMapper (importmap:install, importmap:require)
+          - cdn.jsdelivr.net
+          - data.jsdelivr.com
+
+  - type: com.docker.sandbox/port@1
+    description: Symfony web server
+    config: {name: symfony, container: 8000}
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            version='${{ kit.args.version }}'
+            case "$(uname -m)" in
+              x86_64) arch=amd64 ;;
+              aarch64) arch=arm64 ;;
+              *) echo "nepodporovaná architektura: $(uname -m)" >&2; exit 1 ;;
+            esac
+            file="symfony-cli_linux_$arch.tar.gz"
+            url="https://github.com/symfony-cli/symfony-cli/releases/download/v$version"
+
+            cd "$(mktemp -d)"
+            curl -fsSLO "$url/$file"
+            curl -fsSLO "$url/checksums.txt"
+            grep " $file\$" checksums.txt | sha256sum -c -
+            tar -xzf "$file" symfony
+            install -m 0755 symfony /usr/local/bin/symfony
+            symfony version
+          user: "0"
+          description: Install Symfony CLI
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./symfony-cli-context.md
