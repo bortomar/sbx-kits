@@ -1,0 +1,52 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: DDEV + MariaDB client
+description: "DDEV z packages.ddev.com a mariadb-client (bez serveru). Workload musí mít Docker engine (sbx/shell)."
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # apt zdroje sbx/shell (DHI na Debianu)
+          - deb.debian.org
+          - security.debian.org
+          - dhi.io
+          - download.docker.com
+          # DDEV apt repo – případný CDN redirect ověř v `sbx policy log`
+          - packages.ddev.com
+      runtime:
+        allow:
+          # Docker Hub – DDEV stahuje své image (webserver, dbserver, router)
+          - registry-1.docker.io
+          - auth.docker.io
+          - production.cloudflare.docker.com
+          # GitHub – DDEV si může stahovat docker-compose a kontrolovat verze
+          - github.com
+          - api.github.com
+          - objects.githubusercontent.com
+          - release-assets.githubusercontent.com
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            install -m 0755 -d /etc/apt/keyrings
+            curl -fsSL https://packages.ddev.com/public/gpg.key -o /etc/apt/keyrings/ddev.asc
+            chmod a+r /etc/apt/keyrings/ddev.asc
+            printf 'Types: deb\nURIs: https://packages.ddev.com/public/deb/ubuntu\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/ddev.asc\n' \
+              > /etc/apt/sources.list.d/ddev.sources
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ddev mariadb-client
+          user: "0"
+          description: Install DDEV and MariaDB client
+        - command: mkcert -install
+          user: "1000"
+          description: Init mkcert CA for DDEV
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./ddev-context.md
