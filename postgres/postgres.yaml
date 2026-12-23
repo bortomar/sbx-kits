@@ -1,0 +1,91 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: PostgreSQL
+description: "PostgreSQL server a klient přímo v sandboxu (volitelná verze). Uživatel, heslo i databáze: db."
+
+# version je číslo samotného kitu (spec ho u neverzovaného provides vyžaduje), ne verze PostgreSQL.
+version: "0.1.0"
+provides: ["postgres"]
+
+args:
+  version:
+    default: "16"
+    enum: ["14", "15", "16", "17", "18"]
+    description: Hlavní verze PostgreSQL
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # apt zdroje sbx/claude a sbx/shell (DHI na Debianu)
+          - deb.debian.org
+          - security.debian.org
+          - dhi.io
+
+  - type: com.docker.sandbox/port@1
+    description: PostgreSQL
+    config: {name: postgres, container: 5432}
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            version='${{ kit.args.version }}'
+            bin="/usr/lib/postgresql/$version/bin"
+            data="/var/lib/postgresql/$version/data"
+
+            # Balíčky z dhi.io se obejdou bez postgresql-common (ten s verzí 18 koliduje),
+            # nemají ale instalační skripty: uživatele i cluster je nutné založit ručně.
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "postgresql-$version"
+            for f in "$bin"/*; do ln -sf "$f" /usr/local/bin/; done
+
+            id postgres >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/postgresql --shell /bin/sh postgres
+            install -d -o postgres -g postgres "$data" /var/log/postgresql
+            runuser -u postgres -- "$bin/initdb" -D "$data" --encoding=UTF8 --locale=C.UTF-8 \
+              --auth-local=peer --auth-host=scram-sha-256
+
+            # publikovaný port potřebuje naslouchání i mimo localhost
+            printf "listen_addresses = '*'\nunix_socket_directories = '/var/run/postgresql'\n" >> "$data/postgresql.conf"
+            printf 'host all db 0.0.0.0/0 scram-sha-256\nhost all db ::/0 scram-sha-256\n' >> "$data/pg_hba.conf"
+
+            cat > /usr/local/bin/pg-sandbox <<SCRIPT
+            #!/bin/sh
+            # usage: sudo pg-sandbox start|stop|restart|status
+            set -eu
+            install -d -o postgres -g postgres -m 2775 /var/run/postgresql
+            if [ "\$1" = start ] && runuser -u postgres -- "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1; then
+              exit 0
+            fi
+            exec runuser -u postgres -- "$bin/pg_ctl" -D "$data" -l /var/log/postgresql/postgresql.log -w "\$1"
+            SCRIPT
+            chmod 0755 /usr/local/bin/pg-sandbox
+
+            pg-sandbox start
+            # CREATEDB kvůli testovací databázi (Doctrine přidává příponu _test)
+            runuser -u postgres -- "$bin/psql" -v ON_ERROR_STOP=1 -c "CREATE ROLE db LOGIN CREATEDB PASSWORD 'db'"
+            runuser -u postgres -- "$bin/createdb" --owner=db db
+            pg-sandbox stop
+
+            cat >> /etc/sandbox-persistent.sh <<PROFILE
+            export PGHOST=127.0.0.1
+            export PGPORT=5432
+            export PGUSER=db
+            export PGPASSWORD=db
+            export PGDATABASE=db
+            export DATABASE_URL="postgresql://db:db@127.0.0.1:5432/db?serverVersion=$version&charset=utf8"
+            PROFILE
+          user: "0"
+          description: Install PostgreSQL and create the db user and database
+      startup:
+        - command: [/usr/local/bin/pg-sandbox, start]
+          user: "0"
+          description: Start PostgreSQL
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./postgres-context.md
