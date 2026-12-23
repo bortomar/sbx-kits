@@ -1,0 +1,88 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: PHP + Composer
+description: "PHP CLI z packages.sury.org (volitelná verze a rozšíření) a Composer. Bez databázového serveru."
+
+# Verze PHP se volí až při vytvoření sandboxu, do provides ji proto dát nejde.
+# version je číslo samotného kitu (spec ho u neverzovaného provides vyžaduje), ne verze PHP.
+version: "0.1.0"
+provides: ["php"]
+
+args:
+  version:
+    default: "8.4"
+    enum: ["8.2", "8.3", "8.4", "8.5"]
+    description: Verze PHP
+  extensions:
+    default: ""
+    # Hodnota jde do shellu pod rootem - pattern povoluje jen názvy balíčků oddělené mezerou.
+    pattern: '^([a-z0-9]+( [a-z0-9]+)*)?$'
+    description: 'Rozšíření navíc jako přípony balíčků phpX.Y-*, např. "redis xdebug gd"'
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # apt zdroje sbx/claude a sbx/shell (DHI na Debianu)
+          - deb.debian.org
+          - security.debian.org
+          - dhi.io
+          # PHP
+          - packages.sury.org
+          # Composer
+          - getcomposer.org
+      runtime:
+        allow:
+          # Composer: metadata, stahování balíčků z GitHubu, Symfony Flex recepty
+          - repo.packagist.org
+          - github.com
+          - api.github.com
+          - codeload.github.com
+          - raw.githubusercontent.com
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            version='${{ kit.args.version }}'
+            extensions='${{ kit.args.extensions }}'
+
+            . /etc/os-release
+            install -m 0755 -d /etc/apt/keyrings
+            curl -fsSL https://packages.sury.org/php/apt.gpg -o /etc/apt/keyrings/sury-php.gpg
+            chmod a+r /etc/apt/keyrings/sury-php.gpg
+            printf 'Types: deb\nURIs: https://packages.sury.org/php/\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/sury-php.gpg\n' \
+              "$VERSION_CODENAME" > /etc/apt/sources.list.d/sury-php.sources
+
+            packages=""
+            for ext in cli pgsql mysql intl xml mbstring curl zip apcu $extensions; do
+              packages="$packages php$version-$ext"
+            done
+            # od 8.5 je opcache součástí PHP a samostatný balíček neexistuje
+            case "$version" in
+              8.2|8.3|8.4) packages="$packages php$version-opcache" ;;
+            esac
+
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages unzip
+          user: "0"
+          description: Install PHP
+        # Composer jako phar: balíček z Debianu by mohl přitáhnout i jinou verzi PHP
+        - command: |
+            set -eu
+            cd "$(mktemp -d)"
+            curl -fsSLO https://getcomposer.org/download/latest-2.x/composer.phar
+            curl -fsSLO https://getcomposer.org/download/latest-2.x/composer.phar.sha256sum
+            sha256sum -c composer.phar.sha256sum
+            install -m 0755 composer.phar /usr/local/bin/composer
+            composer --version --no-interaction
+          user: "0"
+          description: Install Composer
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./php-context.md
