@@ -44,7 +44,7 @@ sbx settings set kit.allowedSources '["docker.io/","github.com/docker/","github.
 
 ```bash
 sbx create --name my-project claude \
-  --kit "git+https://github.com/<user>/sbx-kit-vscode-state.git#ref=v1.1.0&dir=vscode-state" \
+  --kit "git+https://github.com/<user>/sbx-kits.git#ref=master&dir=vscode-state" \
   . --clone
 ```
 
@@ -53,7 +53,7 @@ Combine with `sbx/claude-sessions` to keep Claude Code history as well:
 ```bash
 sbx create --name my-project claude \
   --kit sbx/claude-sessions:latest \
-  --kit "git+https://github.com/<user>/sbx-kit-vscode-state.git#ref=v1.1.0&dir=vscode-state" \
+  --kit "git+https://github.com/<user>/sbx-kits.git#ref=master&dir=vscode-state" \
   . --clone
 ```
 
