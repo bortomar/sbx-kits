@@ -1,0 +1,137 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: MariaDB
+description: "MariaDB server a klient přímo v sandboxu (volitelná verze). Uživatel, heslo i databáze: db. Nelze kombinovat s kitem ddev."
+
+# version je číslo samotného kitu (spec ho u neverzovaného provides vyžaduje), ne verze MariaDB.
+version: "0.1.0"
+provides: ["mariadb"]
+
+args:
+  version:
+    default: "11.8"
+    enum: ["10.11", "11.4", "11.8", "12.3"]
+    description: LTS verze MariaDB
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          # apt zdroje sbx/claude a sbx/shell (DHI na Debianu)
+          - deb.debian.org
+          - security.debian.org
+          - dhi.io
+
+  - type: com.docker.sandbox/port@1
+    description: MariaDB
+    config: {name: mariadb, container: 3306}
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            version='${{ kit.args.version }}'
+            data="/var/lib/mariadb/$version/data"
+            socket=/run/mysqld/mysqld.sock
+
+            # Verzované balíčky z dhi.io obsahují server i klienta, ale nemají instalační skripty:
+            # uživatele, konfiguraci i datový adresář je nutné založit ručně.
+            # S balíčkem mariadb-client (kit ddev) kolidují v /usr/bin.
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "mariadb-$version"
+
+            id mysql >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/mariadb --shell /bin/sh mysql
+            install -d -o mysql -g mysql "$data" /var/log/mariadb /run/mysqld
+
+            # socket stejný jako výchozí u pdo_mysql z Debianu/sury
+            printf '[client-server]\nsocket = %s\n' "$socket" > /etc/my.cnf
+            # publikovaný port potřebuje naslouchání i mimo localhost
+            cat > /etc/mariadb-sandbox.cnf <<CNF
+            [mysqld]
+            user = mysql
+            basedir = /usr
+            datadir = $data
+            socket = $socket
+            pid-file = /run/mysqld/mysqld.pid
+            log-error = /var/log/mariadb/error.log
+            port = 3306
+            bind-address = 0.0.0.0
+            skip-name-resolve
+            character-set-server = utf8mb4
+            CNF
+
+            /usr/scripts/mariadb-install-db --defaults-file=/etc/mariadb-sandbox.cnf \
+              --auth-root-authentication-method=socket --skip-test-db >/dev/null
+
+            cat > /usr/local/bin/mariadb-sandbox <<'SCRIPT'
+            #!/bin/sh
+            # usage: sudo mariadb-sandbox start|stop|restart|status
+            set -eu
+            running() { mariadb-admin --socket=/run/mysqld/mysqld.sock ping >/dev/null 2>&1; }
+            start() {
+              running && return 0
+              install -d -o mysql -g mysql /run/mysqld
+              setsid mariadbd --defaults-file=/etc/mariadb-sandbox.cnf </dev/null >/dev/null 2>&1 &
+              i=0
+              until running; do
+                i=$((i+1))
+                if [ "$i" -ge 60 ]; then echo "MariaDB nenaběhla, viz /var/log/mariadb/error.log" >&2; return 1; fi
+                sleep 1
+              done
+            }
+            stop() {
+              running || return 0
+              pid=$(cat /run/mysqld/mysqld.pid)
+              mariadb-admin --socket=/run/mysqld/mysqld.sock shutdown
+              while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+            }
+            case "${1:-}" in
+              start) start ;;
+              stop) stop ;;
+              restart) stop; start ;;
+              status) if running; then echo running; else echo stopped; exit 1; fi ;;
+              *) echo "usage: mariadb-sandbox start|stop|restart|status" >&2; exit 2 ;;
+            esac
+            SCRIPT
+            chmod 0755 /usr/local/bin/mariadb-sandbox
+
+            mariadb-sandbox start
+            # Anonymní účty by měly přednost před 'db'@'%'. Práva na db_% kvůli testovací
+            # databázi (Doctrine přidává příponu _test).
+            mariadb --socket="$socket" <<'SQL'
+            DELETE FROM mysql.global_priv WHERE User = '';
+            FLUSH PRIVILEGES;
+            CREATE DATABASE db;
+            CREATE USER 'db'@'localhost' IDENTIFIED BY 'db', 'db'@'%' IDENTIFIED BY 'db';
+            GRANT ALL ON `db`.* TO 'db'@'localhost';
+            GRANT ALL ON `db`.* TO 'db'@'%';
+            GRANT ALL ON `db\_%`.* TO 'db'@'localhost';
+            GRANT ALL ON `db\_%`.* TO 'db'@'%';
+            SQL
+            mariadb-sandbox stop
+
+            # MariaDB nemá proměnnou prostředí pro uživatele, klient ho bere z ~/.my.cnf
+            install -d /home/agent
+            printf '[client]\nuser = db\npassword = db\n\n[mysql]\ndatabase = db\n' > /home/agent/.my.cnf
+            chown 1000:1000 /home/agent /home/agent/.my.cnf
+            chmod 0600 /home/agent/.my.cnf
+
+            server=$(mariadbd --version | sed -n 's/.*Ver \([0-9.]*-MariaDB\).*/\1/p')
+            test -n "$server"
+            cat >> /etc/sandbox-persistent.sh <<PROFILE
+            export DATABASE_URL="mysql://db:db@127.0.0.1:3306/db?serverVersion=$server&charset=utf8mb4"
+            PROFILE
+          user: "0"
+          description: Install MariaDB and create the db user and database
+      startup:
+        - command: [/usr/local/bin/mariadb-sandbox, start]
+          user: "0"
+          description: Start MariaDB
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./mariadb-context.md
