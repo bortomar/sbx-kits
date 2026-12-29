@@ -4,6 +4,16 @@ kind: mixin
 displayName: code-server state on host
 
 capabilities:
+    # Host (shared by all sandboxes using this kit, survives `sbx rm`):
+    #   shared/User/                      settings.json, keybindings.json, snippets/ ...
+    #     History, workspaceStorage,
+    #     globalStorage, caches           -> ~/.local/share/code-server/per-sandbox/*
+    #   shared/extensions/
+    #   sandboxes/<name>/User             -> shared/User        (replace with a real dir
+    #   sandboxes/<name>/extensions       -> shared/extensions   on the host = private)
+    #
+    # Sandbox only (not persisted, removed by `sbx rm`):
+    #   ~/.local/share/code-server/per-sandbox/{History,workspaceStorage,globalStorage,caches}
     - type: com.docker.sandbox/host-mount@1
       config:
         mode: "0700"
@@ -23,17 +33,48 @@ capabilities:
                 base="/home/agent/code-server-state"
                 sbx="$base/sandboxes/$SANDBOX_NAME"
                 shared="$base/shared"
-                mkdir -p "$sbx" "$shared"
+                # Same absolute path in every sandbox, outside the host mount
+                local_dir="$state/per-sandbox"
+                mkdir -p "$state" "$sbx" "$shared" "$local_dir"
+
                 for name in User extensions; do
                   link="$state/$name"
                   target="$sbx/$name"
                   shared_target="$shared/$name"
+
+                  # Seed the shared copy once, from image defaults if there are any.
+                  # Copying contents (not the dir) is safe if two sandboxes race here.
                   if [ ! -e "$shared_target" ]; then
-                    cp -r "$link" "$shared_target" 
+                    mkdir -p "$shared_target"
+                    if [ -d "$link" ] && [ ! -L "$link" ]; then
+                      cp -a "$link/." "$shared_target/"
+                    fi
+                  fi
+
+                  # Pointer for every sandbox; a real dir on the host keeps the sandbox private.
+                  if [ ! -e "$target" ] && [ ! -L "$target" ]; then
                     ln -s "$shared_target" "$target"
                   fi
+
                   rm -rf "$link"
-                  ln -sf "$target" "$link"
+                  ln -s "$target" "$link"
+                done
+
+                # Keep per-sandbox state out of the shared User dir: SQLite DBs
+                # (globalStorage, workspaceStorage) must not be written by several
+                # code-servers at once; History holds copies of project files.
+                for d in History workspaceStorage globalStorage caches; do
+                  mkdir -p "$local_dir/$d"
+                  p="$shared/User/$d"
+                  if [ -L "$p" ]; then
+                    continue
+                  fi
+                  if [ -d "$p" ]; then
+                    # Seeded from the image or left by an older layout; nothing worth keeping
+                    rm -rf "$p"
+                  fi
+                  # Tolerate a concurrent sandbox creating the same symlink
+                  ln -s "$local_dir/$d" "$p" 2>/dev/null || [ -L "$p" ]
                 done
               description: Link code-server state to this sandbox's host-shared directory
               env:

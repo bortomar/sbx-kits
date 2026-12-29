@@ -1,74 +1,32 @@
-# code-server-state
+# code-server-state kit (sbx mixin, v3)
 
-Docker Sandboxes (`sbx`) mixin kit (v3) that keeps the code-server remote server
-(`~/.code-server-server`: server binary, extensions, user data) on the host, so it
-survives `sbx rm`.
+Shares code-server settings and extensions across all sandboxes that use this kit, via a sbx host mount. Per-sandbox state stays inside each sandbox.
 
-## How it works
+## Layout
 
-- `com.docker.sandbox/host-mount@1` mounts an sbx-managed host directory at
-  `/home/agent/code-server-state`.
-- An install hook (uid 1000) symlinks `~/.code-server` to a per-sandbox
-  directory whose `bin/` and `extensions/` point to a shared directory.
-
-The host directory is shared by all sandboxes using this kit. Server builds and
-extensions are stored once; per-sandbox state (`data/`, pid/token/log files)
-is namespaced by sandbox name. Recreating a sandbox with the same name
-reattaches its previous state.
+Host: `~/.local/share/sandboxes/sandboxes/kit-host-mounts/<kit-id>/<path-id>/`
 
 ```
-~/.local/share/sandboxes/sandboxes/kit-host-mounts/<kit-id>/<path-id>/
-├── shared/
-│   ├── bin/<commit>/        # code-server server builds
-│   └── extensions/
-└── sandboxes/<sandbox-name>/   # = ~/.code-server-server
-    ├── bin -> shared/bin
-    ├── extensions -> shared/extensions
-    └── data/
+shared/User/                 settings.json, keybindings.json, snippets/ ...   (shared)
+  History, workspaceStorage,
+  globalStorage, caches      -> ~/.local/share/code-server/per-sandbox/*     (per sandbox)
+shared/extensions/                                                            (shared)
+sandboxes/<name>/User        -> shared/User         (replace with a real dir on the host = private sandbox)
+sandboxes/<name>/extensions  -> shared/extensions
 ```
 
-Caveats of sharing:
+Sandbox (not persisted, removed by `sbx rm`): `~/.local/share/code-server/per-sandbox/{History,workspaceStorage,globalStorage,caches}`. They start empty at creation; code-server fills them through the symlink chain.
 
-- No locking: installing/removing extensions from two sandboxes at the same
-  time may race on `extensions.json`.
-- Old server builds accumulate in `shared/bin/` after code-server updates; remove
-  the ones not matching your current code-server commit.
+## Design decisions
 
-## Usage
+- **Per-sandbox subdirs are not shared**: `globalStorage` / `workspaceStorage` contain SQLite DBs (`state.vscdb`) that must not be written by several code-servers at once (each sandbox is a separate VM; file locking over the host mount is not reliable). `History` holds copies of project files.
+- **Per-sandbox subdirs are not persisted**: caches regenerate, History is covered by git, workspaceStorage only holds tabs/layout/indexes. Persist `globalStorage` per sandbox only if extension logins/licences become annoying.
+- **Indirection `sandboxes/<name>/X -> shared/X`** allows opting a single sandbox out of sharing.
+- The shared symlinks point to `~/.local/share/code-server/per-sandbox/*`, an absolute path that is the same string in every sandbox but resolves inside each sandbox's own filesystem.
+- Host mount is keyed on kit identity + path: a different kit source (local path / Git / registry) gets a new host directory.
 
-Allow this repository as a kit source (keep the prefixes you already use):
+## Risks
 
-```bash
-sbx settings set kit.allowedSources '["docker.io/","github.com/docker/","github.com/<user>/"]'
-```
-
-```bash
-sbx create --name my-project claude \
-  --kit "git+https://github.com/<user>/sbx-kits.git#ref=master&dir=code-server-state" \
-  . --clone
-```
-
-Combine with `sbx/claude-sessions` to keep Claude Code history as well:
-
-```bash
-sbx create --name my-project claude \
-  --kit sbx/claude-sessions:latest \
-  --kit "git+https://github.com/<user>/sbx-kits.git#ref=master&dir=code-server-state" \
-  . --clone
-```
-
-Local checkout:
-
-```bash
-sbx create --name my-project claude --kit ./code-server-state .
-```
-
-## Notes
-
-- A different kit source (local path vs. Git URL vs. registry image) gets a
-  separate host directory. Move `shared/` and `sandboxes/<sandbox-name>/`
-  between them to migrate.
-- Stale `.<commit>.pid` / `.<commit>.token` files from a removed sandbox stay on
-  the host. Delete them if code-server fails to connect after recreating a sandbox.
-- Removing a sandbox does not remove its state; delete
-  `<kit-id>/<path-id>/sandboxes/<sandbox-name>/` on the host manually.
+- An agent in one sandbox can modify shared extensions or `settings.json`; the change reaches all sandboxes and survives `sbx rm`. Host is still protected by the browser boundary (code-server UI runs in the browser).
+- Concurrent extension installs from two sandboxes may race on `extensions.json`.
+- Audit from the host: `git init` in the host mount dir, commit a baseline, check `git status` / `git diff`.
